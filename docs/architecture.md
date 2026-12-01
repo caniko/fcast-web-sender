@@ -1,23 +1,22 @@
 # Architecture
 
-The project has two strict halves:
+The project splits into two strict halves:
 
-1. `packages/` contains browser-independent sender logic, content detection,
-   UI, and thin Chromium/Firefox adapters.
-2. `crates/` contains the local companion, discovery, trust, FCast transport,
-   FCompanion lease helpers, and bounded media helpers.
+- `packages/` holds browser-independent sender logic, content detection, UI,
+  and thin Chromium/Firefox adapters.
+- `crates/` holds the local companion, discovery, trust, FCast transport,
+  FCompanion leases, and bounded media helpers.
 
-The native-messaging channel carries JSON control envelopes only. Media bytes
-are either fetched directly by the trusted receiver from a public media URL or
-exposed to the pinned FCast SDK through its FCompanion provider using an
-ephemeral local file lease. The standalone loopback HTTP server in
-`crates/fcompanion` is a bounded fixture for range/expiry tests, not a
-general-purpose proxy. Public HLS and DASH URLs use direct receiver fetching:
-the pinned SDK only supports static FCompanion files and cannot register the
-dynamic resource graph required by adaptive manifests. A request follows this
-order:
+Native messaging carries only JSON control envelopes. The trusted receiver
+fetches a public media URL directly, including HLS and DASH. The pinned FCast
+SDK's FCompanion provider serves ephemeral local file leases, not the dynamic
+resource graph adaptive manifests need. The loopback HTTP server in
+`crates/fcompanion` is a bounded range/expiry fixture, not a general-purpose proxy.
+
+Default path order:
 
 `user action → detector → bridge → trust gate → direct FCast → FCompanion → element capture → tab mirroring`
 
-Each fallback is explicit and observable in diagnostics; a fallback is not a
-permission to bypass receiver trust or media safety checks.
+Each fallback is explicit and observable in diagnostics (the resolver records
+considered paths and why it chose one). Current popups enable only direct FCast
+and FCompanion. Fallbacks must not bypass receiver trust or media safety checks.
