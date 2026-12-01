@@ -45,3 +45,10 @@ checked-in TypeScript and Rust representations used by the bridge packages.
   bound to one trusted receiver and HTTPS origin.
 - DRM, encrypted media keys, and circumvention are intentionally unsupported.
 - Discovery and media control are local; there is no cloud relay.
+
+## Documentation
+
+- [Project vision](VISION.md)
+- [Architecture](docs/architecture.md) and [local control plane decision](docs/decisions/0001-local-control-plane.md)
+- [Native bridge protocol](docs/bridge-protocol.md) and [security model](docs/security-model.md)
+- [Packaging](docs/packaging.md) and [testing](docs/testing.md)

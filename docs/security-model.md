@@ -1,30 +1,29 @@
 # Security model
 
-Receiver identity is pinned to the SHA-256 fingerprint of the certificate
-SPKI. Discovery produces an untrusted receiver record. The user must approve
-the displayed fingerprint before connection, and the approved value must equal
-the current discovery record. Forgetting a receiver removes its
-persistent entry. The trust file is written atomically with mode `0600`.
+Receiver identity is pinned to the SHA-256 fingerprint of the certificate SPKI.
+Discovery produces an untrusted receiver record: the user must approve the
+displayed fingerprint before connecting, and the approved pin must match the
+current discovery record. Forgetting a receiver removes its persistent entry.
+The companion writes the trust file atomically with mode `0600` on Unix.
 
-The direct FCast adapter uses the pinned upstream sender SDK at the exact
-revision recorded in `Cargo.lock`. The SDK's FCast v4 path upgrades to TLS 1.3
-and rejects insecure downgrade when a fingerprint is present.
+The direct FCast adapter uses the sender SDK pinned in `Cargo.lock`. Its FCast
+v4 path upgrades to TLS 1.3 and rejects insecure downgrades when a fingerprint
+is present.
 
-Manifest and relay fetching accepts HTTP(S) URLs without embedded credentials,
-refuses redirects, pins each resolved hostname to a checked public address for
-the request, bounds response size, and rejects private/local targets by
-default. HLS encrypted-key declarations and DASH content protection are
-rejected. This project does not decrypt DRM, proxy key material, or attempt
-circumvention.
+Manifest and relay fetches accept HTTP(S) URLs without embedded credentials,
+reject redirects, pin each resolved hostname to a checked public address for
+the request, and cap response size. They reject private/local targets by
+default. Manifest parsing rejects HLS encrypted-key declarations and DASH
+content protection. The project does not decrypt DRM, proxy key material, or
+attempt circumvention.
 
-Credentialed relay requests require an explicit browser permission and a
-companion-issued lease. A lease contains only Cookie and Authorization headers,
-is held in memory, expires within five minutes, is single-use, and is bound to
-one trusted receiver fingerprint and exact HTTPS origin. Credentials are never
-persisted or included in diagnostics. Authorization-only sites may need to
-issue another media request after permission is granted so the extension can
-observe the header.
+Credentialed relays require explicit browser permission and a companion-issued
+lease. Each in-memory lease carries only Cookie and Authorization headers,
+expires within five minutes, and works once for one trusted receiver
+fingerprint and exact HTTPS origin. Credentials are never persisted or included
+in diagnostics. Authorization-only sites may need another media request after
+permission so the extension can observe the header.
 
-For direct casting, the receiver resolves and fetches the URL. The companion's
-DNS pinning and SSRF policy apply only to requests made by the companion; the
-user-approved receiver is a separate trust boundary.
+For direct casts, the user-approved receiver resolves and fetches the URL.
+It is a separate trust boundary: the companion enforces DNS pinning and its
+fetch-time SSRF policy only on its own requests.
