@@ -17,6 +17,6 @@ Default path order:
 
 `user action → detector → bridge → trust gate → direct FCast → FCompanion → element capture → tab mirroring`
 
-Each fallback is explicit and observable in diagnostics (the resolver records
-considered paths and why it chose one). Current popups enable only direct FCast
-and FCompanion. Fallbacks must not bypass receiver trust or media safety checks.
+Each fallback is explicit: the resolver returns the considered paths and why it
+chose one (current popups discard those fields and enable only direct FCast and
+FCompanion). Fallbacks must not bypass receiver trust or media safety checks.

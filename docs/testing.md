@@ -29,7 +29,7 @@ extensions through `nix flake check` from the pinned pnpm workspace without
 publishing, using esbuild from Nix instead of an npm-installed native binary.
 
 The tag workflow builds `fcast-companion` through rs-harbor, packages both
-extensions, and runs `nix run .#release-smoke` before publishing checksummed
-GitHub assets. The flake cross builds for ARM64 Linux and Windows are
-independently buildable; Windows disables its foreign-binary check phase
-(`doCheck = false`).
+extensions, and runs `nix run .#release-smoke -- "$VERSION" release` before
+publishing checksummed GitHub assets. The flake cross builds for ARM64 Linux and
+Windows are independently buildable; Windows disables its foreign-binary check
+phase (`doCheck = false`).
