@@ -13,10 +13,13 @@ SDK's FCompanion provider serves ephemeral local file leases, not the dynamic
 resource graph adaptive manifests need. The loopback HTTP server in
 `crates/fcompanion` is a bounded range/expiry fixture, not a general-purpose proxy.
 
-Default path order:
+Resolver preference order:
 
-`user action → detector → bridge → trust gate → direct FCast → FCompanion → element capture → tab mirroring`
+`direct FCast → FCompanion → element capture → tab mirroring`
 
-Each fallback is explicit: the resolver returns the considered paths and why it
-chose one (current popups discard those fields and enable only direct FCast and
-FCompanion). Fallbacks must not bypass receiver trust or media safety checks.
+The resolver selects one path before `receiver.connect` and returns the
+considered paths and why it chose that path. Current popups follow
+`user action → detector → bridge → trust gate`, enable only direct FCast and
+FCompanion, discard the resolver's extra diagnostic fields, and do not
+automatically retry another path when a cast fails. Path selection must not
+bypass receiver trust or media safety checks.

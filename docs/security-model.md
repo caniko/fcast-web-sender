@@ -13,9 +13,11 @@ is present.
 Manifest and relay fetches accept HTTP(S) URLs without embedded credentials,
 reject redirects, pin each resolved hostname to a checked public address for
 the request, and cap response size. They reject private/local targets by
-default. Manifest parsing rejects HLS encrypted-key declarations and DASH
-content protection. The project does not decrypt DRM, proxy key material, or
-attempt circumvention.
+default. The manifest-rewriter helper rejects HLS encrypted-key declarations and
+DASH content protection; `session.load` does not invoke the rewriter—it either
+hands the URL directly to the receiver (direct casts are not inspected by the
+companion) or fetches a temporary file for relay. The project does not decrypt
+DRM, proxy key material, or attempt circumvention.
 
 Credentialed relays require explicit browser permission and a companion-issued
 lease. Each in-memory lease carries only Cookie and Authorization headers,
