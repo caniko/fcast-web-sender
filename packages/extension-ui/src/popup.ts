@@ -1,9 +1,38 @@
-import { permissionExplanation, type DeliveryPath, type MediaCandidate, type Receiver, type Session } from "@fcast/extension-core";
+import { permissionExplanation, type DeliveryPath, type MediaCandidate, type PopupBrowser, type Receiver, type Session } from "@fcast/extension-core";
 
 export interface PopupActions {
   trustReceiver?: (receiver: Receiver, fingerprint: string) => void;
   castCandidate?: (candidate: MediaCandidate, receiver: Receiver, path?: DeliveryPath) => void;
   controlSession?: (session: Session, action: string, value?: number) => void;
+}
+
+export function mountPopup(root: HTMLElement, browser: PopupBrowser): void {
+  const port = browser.runtime.connect({ name: "popup" });
+  const showError = (message: string) => {
+    const status = root.querySelector('[role="status"]');
+    if (status) status.textContent = message;
+  };
+  renderPopup(root, []);
+  port.onDisconnect.addListener(() => showError("Sender disconnected. Reopen this popup."));
+  port.onMessage.addListener(({ receivers, candidates, sessions, error }) => {
+    renderPopup(root, receivers, candidates, sessions, {
+      trustReceiver: (receiver, fingerprint) => port.postMessage({ type: "trust", receiverId: receiver.id, fingerprint }),
+      castCandidate: async (candidate, receiver) => {
+        const { url } = candidate;
+        if (!url || candidate.encrypted) return;
+        if (candidate.requiresCredentials) {
+          const origin = new URL(url).origin;
+          if (!await browser.permissions.request({ origins: [`${origin}/*`] })) {
+            showError(`Permission denied for ${origin}`);
+            return;
+          }
+        }
+        port.postMessage({ type: "cast", receiverId: receiver.id, candidateId: candidate.id, url });
+      },
+      controlSession: (session, action) => port.postMessage({ type: "control", sessionId: session.id, action }),
+    });
+    if (error) showError(error);
+  });
 }
 
 export function renderPopup(
@@ -49,7 +78,7 @@ export function renderPopup(
         trustButton.addEventListener("click", () => actions.trustReceiver?.(receiver, discoveredFingerprint));
         item.append(fingerprint, trustButton);
       } else {
-        fingerprint.textContent = "Fingerprint unavailable. This receiver cannot be trusted.";
+        fingerprint.textContent = "No fingerprint advertised. Use an FCast v4 receiver with TLS enabled.";
         item.append(fingerprint);
       }
       receiverList.append(item);
@@ -60,7 +89,7 @@ export function renderPopup(
     button.type = "button";
     button.dataset.receiverId = receiver.id;
     button.textContent = receiver.name;
-    button.disabled = receiver.connectionState === "mismatch";
+    button.disabled = receiver.connectionState === "mismatch" || !candidates[0]?.url || candidates[0].encrypted;
     button.addEventListener("click", () => {
       if (candidates[0]) actions.castCandidate?.(candidates[0], receiver);
     });
@@ -89,8 +118,9 @@ export function renderPopup(
       }
       button.textContent = `${candidate.title || candidate.mediaKind} — ${candidate.kind}${credentialOrigin}`;
       button.title = candidate.rankingExplanation.join("; ");
+      const receiver = receivers.find(entry => entry.trusted && entry.connectionState !== "mismatch");
+      button.disabled = !receiver || !candidate.url || candidate.encrypted;
       button.addEventListener("click", () => {
-        const receiver = receivers.find((entry) => entry.trusted);
         if (receiver) actions.castCandidate?.(candidate, receiver);
       });
       item.append(button);

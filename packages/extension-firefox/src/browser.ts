@@ -14,17 +14,17 @@ interface RuntimeLike {
 }
 
 declare const browser: {
-  runtime: RuntimeLike & { sendMessage(message: JsonObject): Promise<unknown> };
+  runtime: RuntimeLike;
   tabs?: {
     executeScript(tabId: number, details: { file: string }): Promise<unknown>;
     get(tabId: number): Promise<{ cookieStoreId?: string }>;
   };
-  permissions: { request(permissions: { origins: string[] }): Promise<boolean> };
+  permissions: { contains(permissions: { origins: string[] }): Promise<boolean> };
   cookies: { getAll(details: { url: string; storeId?: string }): Promise<Array<{ name: string; value: string }>> };
 };
 const nativeHost = "com.caniko.fcast_web_sender";
 const injectedTabs = new Set<number>();
-const state: { current: ExtensionState } = { current: initialState };
+export const state: { current: ExtensionState } = { current: initialState };
 let nativePort: NativePort | undefined;
 const pending = new Map<string, { resolve: (response: BridgeResponse) => void; reject: (error: Error) => void; timer: number }>();
 const eventListeners = new Set<(event: BridgeEvent) => void>();
@@ -46,7 +46,7 @@ export function clearObservedCredentials(tabId: number): void {
   for (const key of observedAuthorization.keys()) if (key.startsWith(`${tabId}:`)) observedAuthorization.delete(key);
 }
 
-export function getObservedAuthorization(tabId: number, origin: string): string | undefined {
+function getObservedAuthorization(tabId: number, origin: string): string | undefined {
   const key = `${tabId}:${origin}`;
   const observed = observedAuthorization.get(key);
   if (!observed || Date.now() - observed.observedAt > credentialTtlSeconds * 1000) {
@@ -64,11 +64,11 @@ export async function acquireCredentialLease(tabId: number, receiverId: string, 
     ? hello.result.capabilities
     : undefined;
   if (!Array.isArray(capabilities) || !capabilities.includes("credentialLeases")) throw new Error("Update the native companion to use credentialed media");
-  if (!await browser.permissions.request({ origins: [`${parsed.origin}/*`] })) throw new Error(`Permission denied for ${parsed.origin}`);
+  if (!await browser.permissions.contains({ origins: [`${parsed.origin}/*`] })) throw new Error(`Permission denied for ${parsed.origin}`);
 
   const storeId = (await browser.tabs?.get(tabId))?.cookieStoreId;
   const cookies = await browser.cookies.getAll({ url, ...(storeId ? { storeId } : {}) });
-  const authorization = await browser.runtime.sendMessage({ source: "fcast-web-sender", type: "credential-authorization", tabId, origin: parsed.origin });
+  const authorization = getObservedAuthorization(tabId, parsed.origin);
   const headers: JsonObject = {};
   if (cookies.length > 0) headers.Cookie = cookies.map(({ name, value }) => `${name}=${value}`).join("; ");
   if (typeof authorization === "string") headers.Authorization = authorization;
@@ -106,6 +106,7 @@ function getNativePort(): NativePort | undefined {
   nativePort.onMessage.addListener(receiveNativeMessage);
   nativePort.onDisconnect?.addListener(() => {
     nativePort = undefined;
+    state.current = { ...initialState, candidates: state.current.candidates };
     for (const request of pending.values()) {
       globalThis.clearTimeout(request.timer);
       request.reject(new Error("native companion disconnected"));
@@ -149,6 +150,7 @@ export function invalidateDetector(tabId: number): void {
 }
 
 export function ingestCandidates(candidates: unknown[], tabId: number): void {
+  removeCandidatesForTab(tabId);
   for (const candidate of candidates) {
     if (typeof candidate === "object" && candidate !== null && "id" in candidate) {
       state.current = reduce(state.current, { type: "candidate/upsert", candidate: { ...candidate, tabId } as never });
@@ -169,14 +171,4 @@ export function applyBridgeEvent(event: BridgeEvent): void {
 export function subscribeBridgeEvents(listener: (event: BridgeEvent) => void): () => void {
   eventListeners.add(listener);
   return () => eventListeners.delete(listener);
-}
-
-export function connectNativeEvents(): () => void {
-  const port = getNativePort();
-  return () => {
-    if (port === nativePort) {
-      port?.disconnect();
-      nativePort = undefined;
-    }
-  };
 }

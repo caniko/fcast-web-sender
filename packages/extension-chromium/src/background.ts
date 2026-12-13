@@ -1,16 +1,18 @@
-import { bridgeCall, clearObservedCredentials, connectNativeEvents, currentState, getObservedAuthorization, ingestCandidates, injectDetector, invalidateDetector, observeAuthorization, removeCandidatesForTab, startDiscovery, subscribeBridgeEvents } from "./browser.js";
+import { registerPopup, type BackgroundRuntime } from "@fcast/extension-core";
+import * as adapter from "./browser.js";
+import { bridgeCall, clearObservedCredentials, currentState, ingestCandidates, injectDetector, invalidateDetector, observeAuthorization, removeCandidatesForTab, startDiscovery, subscribeBridgeEvents } from "./browser.js";
 import { chromiumCaptureAdapter } from "./capture.js";
 import { createMirrorPeer } from "./mirroring.js";
 
 declare const chrome: {
-  runtime: {
-    onInstalled: { addListener(listener: () => void): void };
-    onMessage: { addListener(listener: (message: unknown, sender: { tab?: { id?: number } }, sendResponse: (response?: unknown) => void) => void): void };
+  runtime: BackgroundRuntime & {
+    onMessage: { addListener(listener: (message: unknown, sender: { tab?: { id?: number } }) => void): void };
   };
   tabs: {
     query(queryInfo: { active: boolean; lastFocusedWindow: boolean }): Promise<Array<{ id?: number }>>;
     onActivated: { addListener(listener: (activeInfo: { tabId: number }) => void): void };
     onUpdated: { addListener(listener: (tabId: number, changeInfo: { status?: string }) => void): void };
+    onRemoved: { addListener(listener: (tabId: number) => void): void };
   };
   webRequest: {
     onBeforeSendHeaders: { addListener(listener: (details: { tabId: number; url: string; requestHeaders?: Array<{ name: string; value?: string }> }) => void, filter: { urls: string[]; types: string[] }, extraInfoSpec: string[]): void };
@@ -27,30 +29,29 @@ chrome.webRequest.onBeforeSendHeaders.addListener((details) => {
   if (authorization) observeAuthorization(details.tabId, details.url, authorization);
 }, { urls: ["http://*/*", "https://*/*"], types: ["media", "xmlhttprequest"] }, ["requestHeaders", "extraHeaders"]);
 
-chrome.runtime.onInstalled.addListener(() => {
-  connectNativeEvents();
-  void startDiscovery();
-});
+const publish = registerPopup(chrome.runtime, async () => {
+  const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  return tab?.id;
+}, adapter);
 let activeMirror: ReturnType<typeof createMirrorPeer> | undefined;
 let removeMirrorEvents: (() => void) | undefined;
-chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((message, sender) => {
   if (typeof message !== "object" || message === null) return;
-  const credentialRequest = message as { source?: unknown; type?: unknown; tabId?: unknown; origin?: unknown };
-  if (!sender.tab && credentialRequest.source === "fcast-web-sender" && credentialRequest.type === "credential-authorization" && typeof credentialRequest.tabId === "number" && typeof credentialRequest.origin === "string") {
-    sendResponse(getObservedAuthorization(credentialRequest.tabId, credentialRequest.origin));
-    return;
-  }
   const candidates = (message as { source?: unknown; type?: unknown; candidates?: unknown }).candidates;
   if ((message as { source?: unknown }).source === "fcast-web-sender" && sender.tab?.id !== undefined && Array.isArray(candidates)) {
     ingestCandidates(candidates, sender.tab.id);
+    publish();
   }
 });
+function clearTab(tabId: number) {
+  invalidateDetector(tabId);
+  clearObservedCredentials(tabId);
+  removeCandidatesForTab(tabId);
+  publish();
+}
+chrome.tabs.onRemoved.addListener(clearTab);
 chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
-  if (changeInfo.status === "loading") {
-    invalidateDetector(tabId);
-    clearObservedCredentials(tabId);
-    removeCandidatesForTab(tabId);
-  }
+  if (changeInfo.status === "loading") clearTab(tabId);
 });
 chrome.action.onClicked.addListener((tab) => {
   if (tab.id === undefined) return;

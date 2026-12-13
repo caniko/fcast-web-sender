@@ -6,6 +6,9 @@ All notable changes to FCast Web Sender will be documented here.
 
 ### Changed
 
+- Receiver discovery shares the mDNS port with system services.
+- Chromium and Firefox show media from the active tab and keep playback
+  controls available when you reopen the popup.
 - Receiver trust now confirms the discovered fingerprint and persists
   failure-atomically.
 - Session controls are validated before FCast side effects.

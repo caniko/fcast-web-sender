@@ -314,6 +314,7 @@ name = "fcast-discovery"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "socket2",
  "thiserror",
 ]
 
