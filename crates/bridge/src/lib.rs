@@ -353,6 +353,7 @@ pub struct BridgeState {
     pub discovery_running: bool,
     pub receivers: BTreeMap<String, ReceiverSummary>,
     pub sessions: BTreeMap<String, SessionSummary>,
+    next_session_id: u64,
     pub companion_port: Option<u16>,
     warnings: VecDeque<String>,
 }
@@ -364,6 +365,7 @@ impl BridgeState {
             discovery_running: false,
             receivers: BTreeMap::new(),
             sessions: BTreeMap::new(),
+            next_session_id: 1,
             companion_port: None,
             warnings: VecDeque::new(),
         }
@@ -493,7 +495,8 @@ fn dispatch_inner(state: &mut BridgeState, request: &Request) -> Result<Value, B
             if !receiver.trusted || receiver.connection_state != ConnectionState::Connected {
                 return Err(BridgeError::ReceiverNotTrusted(receiver_id));
             }
-            let session_id = format!("session-{}", state.sessions.len() + 1);
+            let session_id = format!("session-{}", state.next_session_id);
+            state.next_session_id += 1;
             state.sessions.insert(
                 session_id.clone(),
                 SessionSummary {
@@ -701,6 +704,45 @@ mod tests {
                 &request("receiver.connect", &[("receiverId", json!("r1"))]),
             )
             .ok
+        );
+    }
+
+    #[test]
+    fn closing_an_earlier_session_does_not_reuse_a_live_id() {
+        let mut state = BridgeState::new();
+        state.receivers.insert(
+            "r1".into(),
+            ReceiverSummary {
+                id: "r1".into(),
+                name: "Living room".into(),
+                host: "192.0.2.10".into(),
+                port: 46899,
+                fingerprint: None,
+                connection_state: ConnectionState::Connected,
+                trusted: true,
+                ttl_seconds: None,
+            },
+        );
+        let load = request(
+            "session.load",
+            &[
+                ("receiverId", json!("r1")),
+                ("url", json!("https://example.org/video.mp4")),
+            ],
+        );
+        let first = dispatch_inner(&mut state, &load).unwrap();
+        let second = dispatch_inner(&mut state, &load).unwrap();
+        let close = request(
+            "session.close",
+            &[("sessionId", first["sessionId"].clone())],
+        );
+        dispatch_inner(&mut state, &close).unwrap();
+        let third = dispatch_inner(&mut state, &load).unwrap();
+        assert_ne!(second["sessionId"], third["sessionId"]);
+        assert!(
+            state
+                .sessions
+                .contains_key(second["sessionId"].as_str().unwrap())
         );
     }
 

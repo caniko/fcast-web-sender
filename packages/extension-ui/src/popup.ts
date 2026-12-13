@@ -7,6 +7,8 @@ export interface PopupActions {
 }
 
 export function mountPopup(root: HTMLElement, browser: PopupBrowser): void {
+  root.style.width = "340px";
+  root.style.overflowWrap = "anywhere";
   const port = browser.runtime.connect({ name: "popup" });
   const showError = (message: string) => {
     const status = root.querySelector('[role="status"]');

@@ -61,6 +61,12 @@ export function registerPopup(runtime: BackgroundRuntime, activeTab: () => Promi
     state.current = { ...state.current, receivers };
   }
 
+  async function closeSession(session: Session) {
+    await call("session.close", { sessionId: session.id });
+    state.current = reduce(state.current, { type: "session/remove", sessionId: session.id });
+    await call("receiver.disconnect", { receiverId: session.receiverId });
+  }
+
   async function act(command: PopupCommand, tabId: number | undefined) {
     if (command.type === "trust") {
       await call("receiver.trust", { receiverId: command.receiverId, fingerprint: command.fingerprint });
@@ -72,10 +78,7 @@ export function registerPopup(runtime: BackgroundRuntime, activeTab: () => Promi
       const session = state.current.sessions[sessionId];
       if (!session) throw new Error("This session is no longer available");
       await call("session.control", { sessionId, action });
-      if (action === "stop") {
-        state.current = reduce(state.current, { type: "session/remove", sessionId });
-        await call("session.close", { sessionId });
-      }
+      if (action === "stop") await closeSession(session);
       return;
     }
     const { receiverId, candidateId, url } = command;
@@ -95,16 +98,17 @@ export function registerPopup(runtime: BackgroundRuntime, activeTab: () => Promi
       capabilities: { direct: true, fcompanion: true, elementCapture: false, tabMirroring: false },
     });
     if (!decision.path) throw new Error(decision.reason);
+    const previous = Object.values(state.current.sessions).find(session => session.receiverId === receiverId);
+    if (previous) await closeSession(previous);
+    const defaultType = candidate.kind === "hls" ? "application/vnd.apple.mpegurl"
+      : candidate.kind === "dash" ? "application/dash+xml" : "";
     await call("receiver.connect", { receiverId });
     const result = await call("session.load", {
-      receiverId, url, title: candidate.title ?? "", contentType: candidate.mimeType ?? "", mode: decision.path,
+      receiverId, url, title: candidate.title ?? "", contentType: candidate.mimeType || defaultType, mode: decision.path,
       ...(credentialLeaseId ? { credentialLeaseId } : {}),
     });
     if (!result || typeof result !== "object" || Array.isArray(result) || typeof result.sessionId !== "string") {
       throw new Error("Companion did not return a session ID");
-    }
-    for (const session of Object.values(state.current.sessions)) {
-      if (session.receiverId === receiverId) state.current = reduce(state.current, { type: "session/remove", sessionId: session.id });
     }
     state.current = reduce(state.current, { type: "session/upsert", session: {
       id: result.sessionId, receiverId, candidateId, state: "loading", mode: decision.path,
