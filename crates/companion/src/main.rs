@@ -4,7 +4,10 @@ use fcast_bridge::{
 };
 use fcast_client::{
     LoadRequest, ReceiverEndpoint,
-    upstream::{BrowserSignaller, DeviceHandle, TrackType, UpstreamContext, UpstreamEvent},
+    upstream::{
+        BrowserSignaller, ConnectionState as DeviceState, DeviceHandle, TrackType, UpstreamContext,
+        UpstreamEvent,
+    },
 };
 use fcast_discovery::{MdnsBrowser, SERVICE_NAME};
 use fcast_media_fetcher::{FetchedFile, MediaFetcher, UrlPolicy};
@@ -444,12 +447,26 @@ fn connect_receiver(
     };
     let event_output = Arc::clone(output);
     let event_receiver_id = receiver_id.clone();
+    // The SDK starts an asynchronous handshake. A load queued before Connected
+    // can reach the receiver while it is still upgrading the connection to TLS.
+    let (ready, handshake) = std::sync::mpsc::sync_channel(1);
     let event_sink = Arc::new(move |event| {
         let (name, data) = match event {
-            UpstreamEvent::ConnectionState(state) => (
-                "receiver.connectionState",
-                serde_json::json!({"id": event_receiver_id.clone(), "state": state}),
-            ),
+            UpstreamEvent::ConnectionState(state) => {
+                match state {
+                    DeviceState::Connected => {
+                        let _ = ready.try_send(true);
+                    }
+                    DeviceState::Disconnected | DeviceState::Reconnecting => {
+                        let _ = ready.try_send(false);
+                    }
+                    DeviceState::Connecting => {}
+                }
+                (
+                    "receiver.connectionState",
+                    serde_json::json!({"id": event_receiver_id.clone(), "state": state}),
+                )
+            }
             UpstreamEvent::Volume(volume) => (
                 "session.volume",
                 serde_json::json!({"receiverId": event_receiver_id.clone(), "volume": volume}),
@@ -509,6 +526,10 @@ fn connect_receiver(
         Ok(device) => device,
         Err(error) => return failure(&request.id, "fcast_connect", error.to_string()),
     };
+    if handshake.recv_timeout(Duration::from_secs(6)) != Ok(true) {
+        let _ = device.disconnect();
+        return failure(&request.id, "fcast_connect", "Receiver handshake failed");
+    }
     devices.insert(receiver_id, device);
     dispatch(state, request)
 }
