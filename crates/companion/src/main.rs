@@ -604,6 +604,23 @@ fn disconnect_receiver(
     dispatch(state, request)
 }
 
+fn cast_once_content_type<'a>(request: &'a Request, source: &Url) -> &'a str {
+    // matches_cast_once has already restricted this to canonical adaptive types.
+    if let Some(content_type) = request.params.get("contentType").and_then(Value::as_str) {
+        return content_type;
+    }
+    let extension = source.path().rsplit_once('.').map_or("", |(_, ext)| ext);
+    match extension.to_ascii_lowercase().as_str() {
+        "m3u8" => "application/vnd.apple.mpegurl",
+        "mpd" => "application/dash+xml",
+        "mp3" => "audio/mpeg",
+        "m4a" => "audio/mp4",
+        "ogg" => "audio/ogg",
+        "webm" => "video/webm",
+        _ => "video/mp4",
+    }
+}
+
 fn cast_once(context: &mut CompanionContext<'_>, request: &Request) -> Response {
     let receiver_id = match request.param_string("receiverId") {
         Ok(id) => id,
@@ -676,26 +693,10 @@ fn cast_once(context: &mut CompanionContext<'_>, request: &Request) -> Response 
             "Receiver did not negotiate FCast v3",
         );
     }
-    let content_type = match source
-        .path()
-        .rsplit('.')
-        .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "m3u8" => "application/vnd.apple.mpegurl",
-        "mpd" => "application/dash+xml",
-        "mp3" => "audio/mpeg",
-        "m4a" => "audio/mp4",
-        "ogg" => "audio/ogg",
-        "webm" => "video/webm",
-        _ => "video/mp4",
-    };
     let load = LoadRequest {
         url: url.to_owned(),
         title: None,
-        content_type: Some(content_type.into()),
+        content_type: Some(cast_once_content_type(request, &source).into()),
     };
     if let Err(error) = context.upstream.load(&device, &load) {
         let _ = device.disconnect();
@@ -1169,6 +1170,34 @@ mod tests {
         txt.insert("v".into(), "3".into());
         txt.insert("FP".into(), "invalid".into());
         assert_eq!(advertised_version(&txt), None);
+    }
+
+    #[test]
+    fn cast_once_preserves_only_canonical_adaptive_types_on_extensionless_urls() {
+        let (mut state, _) = state_with_receiver();
+        let receiver = state.receivers.get_mut("receiver-1").unwrap();
+        receiver.protocol_version = Some(3);
+        receiver.fingerprint = None;
+        receiver.trusted = false;
+        let url = Url::parse("https://example.org/live").unwrap();
+        let mut cast = request(
+            "session.castOnce",
+            serde_json::json!({
+                "receiverId": receiver.id, "host": receiver.host, "port": receiver.port, "url": url.as_str()
+            }),
+        );
+        for mime in ["application/vnd.apple.mpegurl", "application/dash+xml"] {
+            cast.params.insert("contentType".into(), mime.into());
+            assert!(receiver.matches_cast_once(&cast));
+            assert_eq!(cast_once_content_type(&cast, &url), mime);
+        }
+        cast.params.insert("title".into(), "private".into());
+        assert!(!receiver.matches_cast_once(&cast));
+        cast.params.remove("title");
+        for mime in ["application/dash+xml; token=secret", "text/html", ""] {
+            cast.params.insert("contentType".into(), mime.into());
+            assert!(!receiver.matches_cast_once(&cast));
+        }
     }
 
     #[test]

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
-import { initialState, reduceBridgeEvent, registerPopup } from "../packages/extension-core/dist/index.js";
+import { classifySource, initialState, reduceBridgeEvent, registerPopup } from "../packages/extension-core/dist/index.js";
 
 const cast = { type: "cast", receiverId: "tv", candidateId: "video", url: "https://example.org/video.mp4" };
 
@@ -101,6 +101,23 @@ test("v3 sends just the confirmed address and public URL, never grants trust", a
   await setImmediate();
   assert.match(popup.snapshot.error, /fingerprint/);
   assert.deepEqual(popup.snapshot.sessions, []);
+});
+
+test("v3 preserves adaptive types on extensionless URLs without forwarding MIME parameters", async () => {
+  const url = "https://cdn.example.org/live";
+  for (const [mimeType, contentType] of [
+    ["application/x-mpegURL; private=secret", "application/vnd.apple.mpegurl"],
+    ["application/dash+xml; charset=utf-8", "application/dash+xml"],
+  ]) {
+    const popup = await openPopup(() => ({ ok: true, result: { sessionId: "live" } }), v3, {
+      url, mimeType, kind: classifySource(url, mimeType),
+    });
+    popup.send({ ...once, url });
+    await setImmediate();
+    assert.deepEqual(popup.calls.slice(2), [["session.castOnce", {
+      receiverId: "tv", host: v3.host, port: v3.port, url, contentType,
+    }]]);
+  }
 });
 
 test("v3 rejects changed targets, protected media and downgrade attempts before connecting", async () => {

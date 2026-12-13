@@ -260,7 +260,16 @@ impl ReceiverSummary {
             && !self.trusted
             && self.port != 0
             && request.method == "session.castOnce"
-            && request.params.len() == 4
+            && match request.params.get("contentType") {
+                None => request.params.len() == 4,
+                Some(value) => {
+                    request.params.len() == 5
+                        && matches!(
+                            value.as_str(),
+                            Some("application/vnd.apple.mpegurl" | "application/dash+xml")
+                        )
+                }
+            }
             && request.param_string("receiverId").ok() == Some(self.id.as_str())
             && request.param_string("host").ok() == Some(self.host.as_str())
             && request.params.get("port").and_then(Value::as_u64) == Some(self.port.into())

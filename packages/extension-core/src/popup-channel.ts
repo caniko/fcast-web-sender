@@ -148,7 +148,11 @@ export function registerPopup(runtime: BackgroundRuntime, activeTab: () => Promi
     loading.set(receiverId, events);
     try {
       const result = command.type === "castOnce"
-        ? await call("session.castOnce", { receiverId, host: command.host, port: command.port, url })
+        ? await call("session.castOnce", {
+          receiverId, host: command.host, port: command.port, url,
+          // Use only the detected kind, never the page's raw MIME parameters.
+          ...(defaultType ? { contentType: defaultType } : {}),
+        })
         : await call("session.load", {
           receiverId, url, title: candidate.title ?? "", contentType: candidate.mimeType || defaultType, mode: decision.path,
           ...(credentialLeaseId ? { credentialLeaseId } : {}),
