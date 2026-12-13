@@ -33,14 +33,22 @@ nix shell nixpkgs#nodejs nixpkgs#pnpm nixpkgs#esbuild -c pnpm package
 The bridge schema is canonical in `schemas/`. `just generate` produces the
 checked-in TypeScript and Rust representations used by the bridge packages.
 
+## Casting to an older TV
+
+Open a page with public HTTPS audio or video, then open the sender popup.
+Under **FCast v3 (unverified)**, expand **Review**, check the TV address and
+the entire link, then select **Cast once**. Use only a network you trust:
+v3 sends the URL and playback controls in cleartext. Anyone on the network
+could impersonate the TV. Reopen the popup to pause or stop playback.
+
 ## Safety boundaries
 
-- A receiver must be explicitly trusted by its SPKI fingerprint before a
-  session can connect.
+- FCast v4 requires an approved SPKI fingerprint. There is no automatic
+  fallback to v3. Each v3 cast requires confirmation and saves no trust.
 - Native-messaging frames have a bounded size and carry control messages only.
 - Companion-fetched media is validated for scheme, credentials, redirects,
   DNS rebinding, and private address targets. Direct media fetching remains a
-  responsibility of the explicitly trusted receiver.
+  responsibility of the receiver.
 - Cookie and Authorization forwarding requires an explicit, short-lived lease
   bound to one trusted receiver and HTTPS origin.
 - DRM, encrypted media keys, and circumvention are intentionally unsupported.

@@ -14,6 +14,13 @@ No method accepts media bytes. FCompanion requests carry only control metadata;
 the companion gives the pinned SDK an expiring, session-owned local file lease,
 and the SDK serves receiver range requests through its FCast provider.
 
+`session.castOnce` requires `receiverId`, `host`, `port` and `url` for a
+confirmed public HTTPS cast. The only optional field is `contentType`, either
+`application/vnd.apple.mpegurl` or `application/dash+xml` for adaptive streams.
+The endpoint must match a discovered FCast v3 receiver without a fingerprint.
+This method returns a session ID for
+`session.control` and `session.close`, not a reusable receiver connection.
+
 `session.load` does not accept credential headers directly. The extension
 first calls `credentialLease.create` with an HTTPS URL, a trusted receiver,
 and bounded Cookie or Authorization headers. `session.load` can use the opaque

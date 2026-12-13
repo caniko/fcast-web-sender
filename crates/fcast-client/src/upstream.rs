@@ -5,7 +5,7 @@ use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
 use fcast_sender_sdk::device::{
     ApplicationInfo, CastingDevice, CastingDeviceError, DeviceConnectionState, DeviceEventHandler,
-    DeviceInfo, FWRTCSignaller, MediaTrack, MediaTrackType, MirroringOfferSink,
+    DeviceFeature, DeviceInfo, FWRTCSignaller, MediaTrack, MediaTrackType, MirroringOfferSink,
     PlaybackState as SdkPlaybackState, ProtocolType, QueueState, ReceiverError, Source, TrackList,
 };
 use fcast_sender_sdk::{AsyncRuntimeError, IpAddr, context::CastContext};
@@ -256,36 +256,6 @@ impl UpstreamContext {
 
     fn device(&self, endpoint: &ReceiverEndpoint) -> Result<DeviceHandle, UpstreamError> {
         endpoint.validate()?;
-        let address = match endpoint.host {
-            StdIpAddr::V4(address) => IpAddr::v4(
-                address.octets()[0],
-                address.octets()[1],
-                address.octets()[2],
-                address.octets()[3],
-            ),
-            StdIpAddr::V6(address) => {
-                let segments = address.segments();
-                IpAddr::V6 {
-                    o1: (segments[0] >> 8) as u8,
-                    o2: segments[0] as u8,
-                    o3: (segments[1] >> 8) as u8,
-                    o4: segments[1] as u8,
-                    o5: (segments[2] >> 8) as u8,
-                    o6: segments[2] as u8,
-                    o7: (segments[3] >> 8) as u8,
-                    o8: segments[3] as u8,
-                    o9: (segments[4] >> 8) as u8,
-                    o10: segments[4] as u8,
-                    o11: (segments[5] >> 8) as u8,
-                    o12: segments[5] as u8,
-                    o13: (segments[6] >> 8) as u8,
-                    o14: segments[6] as u8,
-                    o15: (segments[7] >> 8) as u8,
-                    o16: segments[7] as u8,
-                    scope_id: 0,
-                }
-            }
-        };
         let encoded_fingerprint = endpoint
             .fingerprint
             .strip_prefix("sha256/")
@@ -306,7 +276,7 @@ impl UpstreamContext {
         Ok(self.context.create_device_from_info(DeviceInfo {
             name: endpoint.name.clone(),
             protocol: ProtocolType::FCast,
-            addresses: vec![address],
+            addresses: vec![IpAddr::from(endpoint.host)],
             port: endpoint.port,
             txt_records: HashMap::from([("fp".into(), fingerprint)]),
         }))
@@ -317,7 +287,36 @@ impl UpstreamContext {
         endpoint: &ReceiverEndpoint,
         sink: Arc<dyn Fn(UpstreamEvent) + Send + Sync>,
     ) -> Result<DeviceHandle, UpstreamError> {
-        let device = self.device(endpoint)?;
+        Self::connect_device(self.device(endpoint)?, sink)
+    }
+
+    pub fn connect_unverified_v3(
+        &self,
+        name: &str,
+        host: StdIpAddr,
+        port: u16,
+        sink: Arc<dyn Fn(UpstreamEvent) + Send + Sync>,
+    ) -> Result<DeviceHandle, UpstreamError> {
+        let device = self.context.create_device_from_info(DeviceInfo {
+            name: name.to_owned(),
+            protocol: ProtocolType::FCast,
+            addresses: vec![IpAddr::from(host)],
+            port,
+            txt_records: HashMap::new(),
+        });
+        Self::connect_device(device, sink)
+    }
+
+    pub fn negotiated_v3(device: &DeviceHandle) -> bool {
+        // The pinned SDK exposes no version accessor. LoadPlaylist is true
+        // exactly for session_version == 3, not for unversioned, v2 or v4.
+        device.supports_feature(DeviceFeature::LoadPlaylist)
+    }
+
+    fn connect_device(
+        device: DeviceHandle,
+        sink: Arc<dyn Fn(UpstreamEvent) + Send + Sync>,
+    ) -> Result<DeviceHandle, UpstreamError> {
         device
             .connect(
                 Some(ApplicationInfo {

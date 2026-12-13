@@ -12,6 +12,7 @@ pub const GENERATED_BRIDGE_METHODS: &[&str] = &[
     "receiver.trust",
     "receiver.forget",
     "session.load",
+    "session.castOnce",
     "session.control",
     "session.selectTrack",
     "session.close",
