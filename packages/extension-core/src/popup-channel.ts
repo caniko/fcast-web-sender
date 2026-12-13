@@ -1,7 +1,7 @@
 import type { BridgeEvent, BridgeMethod, BridgeResponse, JsonObject } from "@fcast/bridge-types";
 import type { ExtensionState, MediaCandidate, Receiver, Session } from "./model.js";
 import { resolveDeliveryPath } from "./resolver.js";
-import { reduce } from "./state.js";
+import { reduce, reduceBridgeEvent } from "./state.js";
 
 export interface PopupSnapshot {
   receivers: Receiver[];
@@ -46,7 +46,21 @@ export function registerPopup(runtime: BackgroundRuntime, activeTab: () => Promi
   const { state, bridgeCall } = adapter;
   const listeners = new Set<() => void>();
   const publish = () => { for (const listener of listeners) listener(); };
-  adapter.subscribeBridgeEvents(publish);
+  const commands = new Map<string, Promise<void>>();
+  const loading = new Map<string, BridgeEvent[]>();
+  adapter.subscribeBridgeEvents(event => {
+    // The receiver can report playback before the companion returns its session ID.
+    const data = event.data;
+    if (event.event.startsWith("session.") && data && typeof data === "object" && !Array.isArray(data)
+      && typeof data.receiverId === "string") {
+      const events = loading.get(data.receiverId);
+      if (events) {
+        events.push(event);
+        return;
+      }
+    }
+    publish();
+  });
 
   async function call(method: BridgeMethod, params: JsonObject = {}) {
     const response = await bridgeCall(method, params);
@@ -103,17 +117,24 @@ export function registerPopup(runtime: BackgroundRuntime, activeTab: () => Promi
     const defaultType = candidate.kind === "hls" ? "application/vnd.apple.mpegurl"
       : candidate.kind === "dash" ? "application/dash+xml" : "";
     await call("receiver.connect", { receiverId });
-    const result = await call("session.load", {
-      receiverId, url, title: candidate.title ?? "", contentType: candidate.mimeType || defaultType, mode: decision.path,
-      ...(credentialLeaseId ? { credentialLeaseId } : {}),
-    });
-    if (!result || typeof result !== "object" || Array.isArray(result) || typeof result.sessionId !== "string") {
-      throw new Error("Companion did not return a session ID");
+    const events: BridgeEvent[] = [];
+    loading.set(receiverId, events);
+    try {
+      const result = await call("session.load", {
+        receiverId, url, title: candidate.title ?? "", contentType: candidate.mimeType || defaultType, mode: decision.path,
+        ...(credentialLeaseId ? { credentialLeaseId } : {}),
+      });
+      if (!result || typeof result !== "object" || Array.isArray(result) || typeof result.sessionId !== "string") {
+        throw new Error("Companion did not return a session ID");
+      }
+      state.current = reduce(state.current, { type: "session/upsert", session: {
+        id: result.sessionId, receiverId, candidateId, state: "loading", mode: decision.path,
+        revision: 0, positionMs: 0, volume: 1, speed: 1, tracks: [],
+      } });
+      for (const event of events) state.current = reduceBridgeEvent(state.current, event);
+    } finally {
+      loading.delete(receiverId);
     }
-    state.current = reduce(state.current, { type: "session/upsert", session: {
-      id: result.sessionId, receiverId, candidateId, state: "loading", mode: decision.path,
-      revision: 0, positionMs: 0, volume: 1, speed: 1, tracks: [],
-    } });
   }
 
   runtime.onConnect.addListener(port => {
@@ -134,7 +155,21 @@ export function registerPopup(runtime: BackgroundRuntime, activeTab: () => Promi
       catch (cause) { error = cause instanceof Error ? cause.message : String(cause); }
       publish();
     };
-    port.onMessage.addListener(command => void run(() => act(command, tabId)));
+    port.onMessage.addListener(command => {
+      const receiverId = command.type === "control"
+        ? state.current.sessions[command.sessionId]?.receiverId : command.receiverId;
+      if (!receiverId) return void run(() => act(command, tabId));
+      // Share the queue across popup lifetimes, but never block another receiver.
+      const previous = commands.get(receiverId);
+      const next = run(async () => {
+        if (previous) await previous;
+        await act(command, tabId);
+      });
+      commands.set(receiverId, next);
+      void next.finally(() => {
+        if (commands.get(receiverId) === next) commands.delete(receiverId);
+      });
+    });
     void run(async () => {
       tabId = await activeTab();
       if (tabId !== undefined) {
