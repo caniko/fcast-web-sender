@@ -13,6 +13,7 @@ export interface PopupSnapshot {
 type PopupCommand =
   | { type: "trust"; receiverId: string; fingerprint: string }
   | { type: "cast"; receiverId: string; candidateId: string; url: string }
+  | { type: "castOnce"; receiverId: string; host: string; port: number; candidateId: string; url: string }
   | { type: "control"; sessionId: string; action: string };
 
 interface Port<Incoming, Outgoing> {
@@ -39,6 +40,24 @@ interface Adapter {
   injectDetector(tabId: number): Promise<void>;
   acquireCredentialLease(tabId: number, receiverId: string, url: string): Promise<string | undefined>;
   subscribeBridgeEvents(listener: (event: BridgeEvent) => void): () => void;
+}
+
+export function isUnverifiedV3(receiver: Receiver): boolean {
+  return receiver.protocolVersion === 3 && !receiver.trusted && !receiver.fingerprint
+    && receiver.connectionState !== "mismatch";
+}
+
+export function canCastOnce(candidate: MediaCandidate): boolean {
+  if (!candidate.url || candidate.encrypted || candidate.requiresCredentials
+    || !["direct-url", "hls", "dash"].includes(candidate.kind)) return false;
+  try {
+    const url = new URL(candidate.url);
+    const host = url.hostname.replace(/\.$/, "");
+    return url.protocol === "https:" && !url.username && !url.password && !/[?#]/.test(url.href)
+      && host.includes(".") && !host.endsWith(".local") && !/^[\d.]+$/.test(host);
+  } catch {
+    return false;
+  }
 }
 
 // Only the background owns the native port: closing the popup must not end playback.
@@ -78,7 +97,7 @@ export function registerPopup(runtime: BackgroundRuntime, activeTab: () => Promi
   async function closeSession(session: Session) {
     await call("session.close", { sessionId: session.id });
     state.current = reduce(state.current, { type: "session/remove", sessionId: session.id });
-    await call("receiver.disconnect", { receiverId: session.receiverId });
+    if (!session.castOnce) await call("receiver.disconnect", { receiverId: session.receiverId });
   }
 
   async function act(command: PopupCommand, tabId: number | undefined) {
@@ -100,8 +119,16 @@ export function registerPopup(runtime: BackgroundRuntime, activeTab: () => Promi
     if (tabId === undefined || candidate?.tabId !== tabId || candidate.url !== url || !url || candidate.encrypted) {
       throw new Error("This media is no longer available for casting");
     }
-    if (!state.current.receivers[receiverId]?.trusted) throw new Error("Confirm the receiver fingerprint first");
-    const credentialLeaseId = candidate.requiresCredentials
+    const receiver = state.current.receivers[receiverId];
+    if (command.type === "castOnce") {
+      if (!receiver || !isUnverifiedV3(receiver) || command.host !== receiver.host || command.port !== receiver.port) {
+        throw new Error("Receiver changed. Review its address again.");
+      }
+      if (!canCastOnce(candidate)) throw new Error("Cast once requires public HTTPS media without credentials");
+    } else if (!receiver?.trusted) {
+      throw new Error("Confirm the receiver fingerprint first");
+    }
+    const credentialLeaseId = command.type === "cast" && candidate.requiresCredentials
       ? await adapter.acquireCredentialLease(tabId, receiverId, url) : undefined;
     if (credentialLeaseId && (candidate.kind === "hls" || candidate.kind === "dash")) {
       await call("credentialLease.revoke", { credentialLeaseId });
@@ -116,19 +143,22 @@ export function registerPopup(runtime: BackgroundRuntime, activeTab: () => Promi
     if (previous) await closeSession(previous);
     const defaultType = candidate.kind === "hls" ? "application/vnd.apple.mpegurl"
       : candidate.kind === "dash" ? "application/dash+xml" : "";
-    await call("receiver.connect", { receiverId });
+    if (command.type === "cast") await call("receiver.connect", { receiverId });
     const events: BridgeEvent[] = [];
     loading.set(receiverId, events);
     try {
-      const result = await call("session.load", {
-        receiverId, url, title: candidate.title ?? "", contentType: candidate.mimeType || defaultType, mode: decision.path,
-        ...(credentialLeaseId ? { credentialLeaseId } : {}),
-      });
+      const result = command.type === "castOnce"
+        ? await call("session.castOnce", { receiverId, host: command.host, port: command.port, url })
+        : await call("session.load", {
+          receiverId, url, title: candidate.title ?? "", contentType: candidate.mimeType || defaultType, mode: decision.path,
+          ...(credentialLeaseId ? { credentialLeaseId } : {}),
+        });
       if (!result || typeof result !== "object" || Array.isArray(result) || typeof result.sessionId !== "string") {
         throw new Error("Companion did not return a session ID");
       }
       state.current = reduce(state.current, { type: "session/upsert", session: {
         id: result.sessionId, receiverId, candidateId, state: "loading", mode: decision.path,
+        castOnce: command.type === "castOnce",
         revision: 0, positionMs: 0, volume: 1, speed: 1, tracks: [],
       } });
       for (const event of events) state.current = reduceBridgeEvent(state.current, event);

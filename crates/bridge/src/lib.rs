@@ -244,9 +244,28 @@ pub struct ReceiverSummary {
     pub host: String,
     pub port: u16,
     pub fingerprint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub protocol_version: Option<u8>,
     pub connection_state: ConnectionState,
     pub trusted: bool,
     pub ttl_seconds: Option<u32>,
+}
+
+impl ReceiverSummary {
+    /// Bind one confirmation to the exact discovery record. No extra fields
+    /// (not even a title, relay mode or credential lease) cross this boundary.
+    pub fn matches_cast_once(&self, request: &Request) -> bool {
+        self.protocol_version == Some(3)
+            && self.fingerprint.is_none()
+            && !self.trusted
+            && self.port != 0
+            && request.method == "session.castOnce"
+            && request.params.len() == 4
+            && request.param_string("receiverId").ok() == Some(self.id.as_str())
+            && request.param_string("host").ok() == Some(self.host.as_str())
+            && request.params.get("port").and_then(Value::as_u64) == Some(self.port.into())
+            && request.param_string("url").is_ok()
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -426,7 +445,7 @@ fn dispatch_inner(state: &mut BridgeState, request: &Request) -> Result<Value, B
             "bridgeVersion": env!("CARGO_PKG_VERSION"),
             "capabilities": [
                 "discovery", "receiverTrust", "directFcast", "fcompanion",
-                "credentialLeases", "diagnostics", "controlOnlyNativeMessaging"
+                "credentialLeases", "diagnostics", "controlOnlyNativeMessaging", "castOnceV3"
             ],
             "limits": {"maxFrameBytes": MAX_FRAME_BYTES}
         })),
@@ -485,14 +504,19 @@ fn dispatch_inner(state: &mut BridgeState, request: &Request) -> Result<Value, B
             receiver.trusted = false;
             Ok(json!({"receiverId": receiver.id, "trusted": false}))
         }
-        "session.load" => {
+        "session.load" | "session.castOnce" => {
             let receiver_id = request.param_string("receiverId")?.to_owned();
             let media_url = request.param_string("url")?.to_owned();
             let receiver = state
                 .receivers
                 .get(&receiver_id)
                 .ok_or_else(|| BridgeError::ReceiverNotFound(receiver_id.clone()))?;
-            if !receiver.trusted || receiver.connection_state != ConnectionState::Connected {
+            let allowed = if request.method == "session.castOnce" {
+                receiver.matches_cast_once(request)
+            } else {
+                receiver.trusted && receiver.connection_state == ConnectionState::Connected
+            };
+            if !allowed {
                 return Err(BridgeError::ReceiverNotTrusted(receiver_id));
             }
             let session_id = format!("session-{}", state.next_session_id);
@@ -677,6 +701,7 @@ mod tests {
                 host: "192.0.2.10".into(),
                 port: 5353,
                 fingerprint: None,
+                protocol_version: None,
                 connection_state: ConnectionState::Discovered,
                 trusted: false,
                 ttl_seconds: None,
@@ -718,6 +743,7 @@ mod tests {
                 host: "192.0.2.10".into(),
                 port: 46899,
                 fingerprint: None,
+                protocol_version: None,
                 connection_state: ConnectionState::Connected,
                 trusted: true,
                 ttl_seconds: None,

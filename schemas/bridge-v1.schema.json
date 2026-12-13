@@ -14,7 +14,7 @@
         "bridge.hello", "bridge.status", "diagnostics.snapshot",
         "discovery.start", "discovery.stop", "receiver.list",
         "receiver.connect", "receiver.disconnect", "receiver.trust",
-        "receiver.forget", "session.load", "session.control",
+        "receiver.forget", "session.load", "session.castOnce", "session.control",
         "session.selectTrack", "session.close", "companion.register",
         "companion.unregister", "credentialLease.create",
         "credentialLease.revoke", "mirror.negotiate"

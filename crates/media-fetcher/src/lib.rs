@@ -83,6 +83,42 @@ impl UrlPolicy {
         }
         Ok(())
     }
+
+    /// The receiver resolves the URL independently. Reject mixed DNS answers
+    /// rather than selecting one public address as we do for local fetches.
+    pub async fn validate_public_https(&self, url: &Url) -> Result<(), FetchError> {
+        self.validate(url)?;
+        let Some(host) = url
+            .domain()
+            .filter(|host| host.trim_end_matches('.').contains('.'))
+        else {
+            return Err(FetchError::RejectedUrl("expected a public hostname".into()));
+        };
+        if url.scheme() != "https"
+            || url.query().is_some()
+            || url.fragment().is_some()
+            || host.trim_end_matches('.').ends_with(".local")
+        {
+            return Err(FetchError::RejectedUrl(
+                "Cast once requires public HTTPS media without a query or fragment".into(),
+            ));
+        }
+        let addresses = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            tokio::net::lookup_host((host, url.port().unwrap_or(443))),
+        )
+        .await
+        .map_err(|_| FetchError::Dns("lookup timed out".into()))?
+        .map_err(|error| FetchError::Dns(error.to_string()))?;
+        let mut addresses = addresses.peekable();
+        if addresses.peek().is_none() || addresses.any(|address| is_private_or_local(address.ip()))
+        {
+            return Err(FetchError::RejectedUrl(
+                "expected only public addresses".into(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -389,6 +425,31 @@ fn nat64_v4(address: std::net::Ipv6Addr) -> Option<Ipv4Addr> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn cast_once_rejects_sensitive_or_local_urls_before_dns() {
+        for raw in [
+            "http://example.org/a",
+            "https://example.org/a?token=x",
+            "https://example.org/a#x",
+            "https://u:p@example.org/a",
+            "https://127.0.0.1/a",
+            "https://[::1]/a",
+            "https://intranet/a",
+            "https://tv.local/a",
+            "https://tv.local./a",
+        ] {
+            assert!(
+                matches!(
+                    UrlPolicy::default()
+                        .validate_public_https(&Url::parse(raw).unwrap())
+                        .await,
+                    Err(FetchError::RejectedUrl(_))
+                ),
+                "{raw}"
+            );
+        }
+    }
 
     #[test]
     fn policy_rejects_private_literal_and_credentials() {

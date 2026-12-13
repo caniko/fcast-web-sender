@@ -6,6 +6,8 @@ All notable changes to FCast Web Sender will be documented here.
 
 ### Changed
 
+- Chromium and Firefox can cast a public HTTPS link once to an unverified
+  FCast v3 receiver after you confirm the address and link.
 - Receiver discovery shares the mDNS port with system services.
 - Chromium and Firefox show media from the active tab and keep playback
   controls available when you reopen the popup.

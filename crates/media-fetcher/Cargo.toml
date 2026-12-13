@@ -13,6 +13,6 @@ path = "src/lib.rs"
 [dependencies]
 fcast-manifest-rewriter = { path = "../manifest-rewriter" }
 reqwest.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["time"] }
 thiserror.workspace = true
 url.workspace = true

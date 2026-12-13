@@ -91,6 +91,7 @@ export interface Session {
   candidateId?: string;
   state: SessionState;
   mode?: DeliveryPath;
+  castOnce?: boolean;
   revision: number;
   mediaUrl?: string;
   positionMs: number;

@@ -6,7 +6,7 @@ use fcast_client::{
     LoadRequest, ReceiverEndpoint,
     upstream::{
         BrowserSignaller, ConnectionState as DeviceState, DeviceHandle, TrackType, UpstreamContext,
-        UpstreamEvent,
+        UpstreamError, UpstreamEvent,
     },
 };
 use fcast_discovery::{MdnsBrowser, SERVICE_NAME};
@@ -43,6 +43,9 @@ struct CompanionContext<'a> {
     trust_store: &'a mut TrustStore,
     upstream: &'a UpstreamContext,
     devices: &'a mut BTreeMap<String, DeviceHandle>,
+    // Key by session, never receiver: these handles must not be available
+    // to session.load, FCompanion, track selection or mirroring.
+    v3_sessions: &'a mut BTreeMap<String, DeviceHandle>,
     runtime: &'a tokio::runtime::Runtime,
     media_fetcher: &'a MediaFetcher,
     files: &'a mut BTreeMap<String, Vec<FetchedFile>>,
@@ -64,6 +67,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let runtime = tokio::runtime::Runtime::new()?;
     let media_fetcher = MediaFetcher::new(UrlPolicy::default());
     let mut devices: BTreeMap<String, DeviceHandle> = BTreeMap::new();
+    let mut v3_sessions = BTreeMap::new();
     let mut files: BTreeMap<String, Vec<FetchedFile>> = BTreeMap::new();
     let mut mirrors: BTreeMap<String, Arc<BrowserSignaller>> = BTreeMap::new();
     let mut next_mirror_id = 1_u16;
@@ -93,6 +97,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     trust_store: &mut trust_store,
                     upstream: &upstream,
                     devices: &mut devices,
+                    v3_sessions: &mut v3_sessions,
                     runtime: &runtime,
                     media_fetcher: &media_fetcher,
                     files: &mut files,
@@ -131,9 +136,14 @@ fn handle_request(context: &mut CompanionContext<'_>, request: &Request) -> Resp
         ),
         "receiver.disconnect" => disconnect_receiver(context.state, context.devices, request),
         "session.load" => load_session(context, request),
-        "session.control" => control_session(context.state, context.devices, request),
+        "session.castOnce" => cast_once(context, request),
+        "session.control" => {
+            control_session(context.state, context.devices, context.v3_sessions, request)
+        }
         "session.selectTrack" => select_track(context.state, context.devices, request),
-        "session.close" => close_session(context.state, context.files, request),
+        "session.close" => {
+            close_session(context.state, context.files, context.v3_sessions, request)
+        }
         "diagnostics.snapshot" => diagnostics_snapshot(context.state, request),
         "credentialLease.create" => {
             create_credential_lease(context.state, context.credential_leases, request)
@@ -311,7 +321,25 @@ fn revoke_credential_lease(leases: &mut CredentialLeases, request: &Request) -> 
     )
 }
 
+fn advertised_version(txt: &BTreeMap<String, String>) -> Option<u8> {
+    let mut version = None;
+    for (key, value) in txt {
+        if key.eq_ignore_ascii_case("version") || key.eq_ignore_ascii_case("v") {
+            let current = value.parse::<u8>().ok()?;
+            if version.is_some_and(|previous| previous != current) {
+                return None;
+            }
+            version = Some(current);
+        }
+    }
+    // Even an invalid fingerprint must not turn a TLS receiver into a v3 target.
+    version.filter(|v| *v != 3 || !txt.keys().any(|key| key.eq_ignore_ascii_case("fp")))
+}
+
 fn discover_receivers(state: &mut BridgeState, trust_store: &TrustStore) {
+    state
+        .receivers
+        .retain(|_, receiver| receiver.protocol_version != Some(3));
     let browser = match MdnsBrowser::bind(Duration::from_millis(250)) {
         Ok(browser) => browser,
         Err(error) => {
@@ -333,6 +361,15 @@ fn discover_receivers(state: &mut BridgeState, trust_store: &TrustStore) {
             continue;
         };
         let name = record.display_name().to_owned();
+        let protocol_version = advertised_version(&record.txt);
+        if protocol_version == Some(3)
+            && (record.ttl_seconds == 0
+                || state.receivers.get(&record.id).is_some_and(|previous| {
+                    previous.fingerprint.is_some() || previous.protocol_version == Some(4)
+                }))
+        {
+            continue;
+        }
         let fingerprint = record.txt.get("fp").and_then(|raw| {
             let raw = raw.strip_prefix("sha256/").unwrap_or(raw);
             Fingerprint::try_from(format!("sha256/{raw}")).ok()
@@ -348,6 +385,7 @@ fn discover_receivers(state: &mut BridgeState, trust_store: &TrustStore) {
                 host: host.to_string(),
                 port: record.port,
                 fingerprint: fingerprint.map(|value| value.to_string()),
+                protocol_version,
                 connection_state: ConnectionState::Discovered,
                 trusted,
                 ttl_seconds: Some(record.ttl_seconds),
@@ -445,8 +483,26 @@ fn connect_receiver(
         Ok(endpoint) => endpoint,
         Err(error) => return failure(&request.id, error.0, error.1),
     };
+    match connect_device(&receiver_id, output, |sink| {
+        upstream.connect_with_events(&endpoint, sink)
+    }) {
+        Ok(device) => {
+            devices.insert(receiver_id, device);
+            dispatch(state, request)
+        }
+        Err(error) => failure(&request.id, "fcast_connect", error),
+    }
+}
+
+fn connect_device(
+    receiver_id: &str,
+    output: &Arc<Mutex<io::Stdout>>,
+    connect: impl FnOnce(
+        Arc<dyn Fn(UpstreamEvent) + Send + Sync>,
+    ) -> Result<DeviceHandle, UpstreamError>,
+) -> Result<DeviceHandle, String> {
     let event_output = Arc::clone(output);
-    let event_receiver_id = receiver_id.clone();
+    let event_receiver_id = receiver_id.to_owned();
     // The SDK starts an asynchronous handshake. A load queued before Connected
     // can reach the receiver while it is still upgrading the connection to TLS.
     let (ready, handshake) = std::sync::mpsc::sync_channel(1);
@@ -522,16 +578,12 @@ fn connect_receiver(
         };
         emit_event(&event_output, name, data);
     });
-    let device = match upstream.connect_with_events(&endpoint, event_sink) {
-        Ok(device) => device,
-        Err(error) => return failure(&request.id, "fcast_connect", error.to_string()),
-    };
+    let device = connect(event_sink).map_err(|error| error.to_string())?;
     if handshake.recv_timeout(Duration::from_secs(6)) != Ok(true) {
         let _ = device.disconnect();
-        return failure(&request.id, "fcast_connect", "Receiver handshake failed");
+        return Err("Receiver handshake failed".into());
     }
-    devices.insert(receiver_id, device);
-    dispatch(state, request)
+    Ok(device)
 }
 
 fn disconnect_receiver(
@@ -550,6 +602,115 @@ fn disconnect_receiver(
         devices.remove(&receiver_id);
     }
     dispatch(state, request)
+}
+
+fn cast_once(context: &mut CompanionContext<'_>, request: &Request) -> Response {
+    let receiver_id = match request.param_string("receiverId") {
+        Ok(id) => id,
+        Err(error) => return Response::failure(&request.id, error),
+    };
+    let Some(receiver) = context
+        .state
+        .receivers
+        .get(receiver_id)
+        .filter(|receiver| receiver.matches_cast_once(request))
+    else {
+        return failure(
+            &request.id,
+            "invalid_params",
+            "Confirm the current FCast v3 address and public URL",
+        );
+    };
+    if context.devices.contains_key(receiver_id)
+        || context
+            .state
+            .sessions
+            .values()
+            .any(|session| session.receiver_id == receiver_id)
+    {
+        return failure(
+            &request.id,
+            "receiver_busy",
+            "Close the previous session first",
+        );
+    }
+    let host = match receiver.host.parse::<IpAddr>() {
+        Ok(IpAddr::V4(ip)) if ip.is_private() || ip.is_link_local() => IpAddr::V4(ip),
+        Ok(IpAddr::V6(ip)) if ip.is_unique_local() || ip.is_unicast_link_local() => IpAddr::V6(ip),
+        _ => {
+            return failure(
+                &request.id,
+                "invalid_params",
+                "Cast once requires a LAN receiver",
+            );
+        }
+    };
+    let url = match request.param_string("url") {
+        Ok(url) => url,
+        Err(error) => return Response::failure(&request.id, error),
+    };
+    let Ok(source) = Url::parse(url) else {
+        return failure(&request.id, "media_url_unavailable", "Invalid media URL");
+    };
+    if let Err(error) = context.runtime.block_on(
+        context
+            .media_fetcher
+            .policy()
+            .validate_public_https(&source),
+    ) {
+        return failure(&request.id, "media_url_unavailable", error.to_string());
+    }
+    let device = match connect_device(receiver_id, context.output, |sink| {
+        context
+            .upstream
+            .connect_unverified_v3(&receiver.name, host, receiver.port, sink)
+    }) {
+        Ok(device) => device,
+        Err(error) => return failure(&request.id, "fcast_connect", error),
+    };
+    if !UpstreamContext::negotiated_v3(&device) {
+        let _ = device.disconnect();
+        return failure(
+            &request.id,
+            "fcast_connect",
+            "Receiver did not negotiate FCast v3",
+        );
+    }
+    let content_type = match source
+        .path()
+        .rsplit('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "m3u8" => "application/vnd.apple.mpegurl",
+        "mpd" => "application/dash+xml",
+        "mp3" => "audio/mpeg",
+        "m4a" => "audio/mp4",
+        "ogg" => "audio/ogg",
+        "webm" => "video/webm",
+        _ => "video/mp4",
+    };
+    let load = LoadRequest {
+        url: url.to_owned(),
+        title: None,
+        content_type: Some(content_type.into()),
+    };
+    if let Err(error) = context.upstream.load(&device, &load) {
+        let _ = device.disconnect();
+        return failure(&request.id, "fcast_load", error.to_string());
+    }
+    let response = dispatch(context.state, request);
+    if let Some(id) = response
+        .result()
+        .and_then(|result| result["sessionId"].as_str())
+    {
+        context.v3_sessions.insert(id.to_owned(), device);
+    } else {
+        let _ = device.disconnect();
+    }
+    response
 }
 
 fn load_session(context: &mut CompanionContext<'_>, request: &Request) -> Response {
@@ -667,6 +828,7 @@ fn load_session(context: &mut CompanionContext<'_>, request: &Request) -> Respon
 fn close_session(
     state: &mut BridgeState,
     files: &mut BTreeMap<String, Vec<FetchedFile>>,
+    v3_sessions: &mut BTreeMap<String, DeviceHandle>,
     request: &Request,
 ) -> Response {
     let session_id = match request.param_string("sessionId") {
@@ -676,6 +838,9 @@ fn close_session(
     let response = dispatch(state, request);
     if response.is_ok() {
         files.remove(&session_id);
+        if let Some(device) = v3_sessions.remove(&session_id) {
+            let _ = device.disconnect();
+        }
     }
     response
 }
@@ -683,6 +848,7 @@ fn close_session(
 fn control_session(
     state: &mut BridgeState,
     devices: &BTreeMap<String, DeviceHandle>,
+    v3_sessions: &BTreeMap<String, DeviceHandle>,
     request: &Request,
 ) -> Response {
     let session_id = match request.param_string("sessionId") {
@@ -696,7 +862,10 @@ fn control_session(
     let Some(session) = state.sessions.get(&session_id) else {
         return dispatch(state, request);
     };
-    let Some(device) = devices.get(&session.receiver_id) else {
+    let Some(device) = v3_sessions
+        .get(&session_id)
+        .or_else(|| devices.get(&session.receiver_id))
+    else {
         return failure(
             &request.id,
             "fcast_not_connected",
@@ -980,12 +1149,57 @@ mod tests {
                 host: "192.0.2.1".into(),
                 port: 46899,
                 fingerprint: Some(fingerprint.clone()),
+                protocol_version: Some(4),
                 connection_state: ConnectionState::Discovered,
                 trusted: true,
                 ttl_seconds: Some(60),
             },
         );
         (state, fingerprint)
+    }
+
+    #[test]
+    fn cast_once_needs_unambiguous_v3_without_a_pin() {
+        let mut txt = BTreeMap::new();
+        assert_eq!(advertised_version(&txt), None);
+        txt.insert("version".into(), "3".into());
+        assert_eq!(advertised_version(&txt), Some(3));
+        txt.insert("v".into(), "4".into());
+        assert_eq!(advertised_version(&txt), None);
+        txt.insert("v".into(), "3".into());
+        txt.insert("FP".into(), "invalid".into());
+        assert_eq!(advertised_version(&txt), None);
+    }
+
+    #[test]
+    fn cast_once_does_not_grant_receiver_trust_or_allow_extra_fields() {
+        let (mut state, _) = state_with_receiver();
+        let mut cast = request(
+            "session.castOnce",
+            serde_json::json!({
+                "receiverId":"receiver-1", "host":"192.0.2.1", "port":46899,
+                "url":"https://example.org/a.mp4"
+            }),
+        );
+        assert!(!dispatch(&mut state, &cast).is_ok());
+        let receiver = state.receivers.get_mut("receiver-1").unwrap();
+        receiver.trusted = false;
+        receiver.fingerprint = None;
+        assert!(!receiver.matches_cast_once(&cast));
+        receiver.protocol_version = Some(3);
+        for key in ["headers", "credentialLeaseId", "mode", "title"] {
+            cast.params.insert(key.into(), "secret".into());
+            assert!(!receiver.matches_cast_once(&cast));
+            cast.params.remove(key);
+        }
+        cast.params.insert("port".into(), 46900.into());
+        assert!(!receiver.matches_cast_once(&cast));
+        cast.params.insert("port".into(), 46899.into());
+        assert!(dispatch(&mut state, &cast).is_ok());
+        assert!(!state.receivers["receiver-1"].trusted);
+        assert!(endpoint_for(&state, "receiver-1").is_err());
+        cast.method = "session.load".into();
+        assert!(!dispatch(&mut state, &cast).is_ok());
     }
 
     #[test]

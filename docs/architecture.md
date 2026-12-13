@@ -23,3 +23,7 @@ considered paths and why it chose that path. Current popups follow
 FCompanion, discard the resolver's extra diagnostic fields, and do not
 automatically retry another path when a cast fails. Path selection must not
 bypass receiver trust or media safety checks.
+
+For an unverified FCast v3 receiver, the popup offers only **Cast once**.
+The user confirms a specific URL and receiver address. `session.castOnce`
+opens a direct connection for that session only, outside `receiver.connect`.
