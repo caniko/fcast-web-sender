@@ -5,6 +5,7 @@
 //! while the small browser below supplies the local multicast transport.
 
 use serde::{Deserialize, Serialize};
+use socket2::{Domain, Socket, Type};
 use std::collections::BTreeMap;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
@@ -323,13 +324,24 @@ pub struct MdnsBrowser {
     timeout: Duration,
 }
 
+fn multicast_socket(address: SocketAddr) -> io::Result<UdpSocket> {
+    let socket = Socket::new(Domain::for_address(address), Type::DGRAM, None)?;
+    // Share the mDNS port with the system resolver and other browsers.
+    socket.set_reuse_address(true)?;
+    if address.is_ipv6() {
+        socket.set_only_v6(true)?;
+    }
+    socket.bind(&address.into())?;
+    Ok(socket.into())
+}
+
 impl MdnsBrowser {
     pub fn bind(timeout: Duration) -> Result<Self, DiscoveryError> {
-        let socket = UdpSocket::bind(MDNS_SOCKET)?;
+        let socket = multicast_socket(MDNS_SOCKET)?;
         socket.join_multicast_v4(&Ipv4Addr::new(224, 0, 0, 251), &Ipv4Addr::UNSPECIFIED)?;
         let mut sockets = vec![socket];
         if let Ok(socket) =
-            UdpSocket::bind(SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 5353))
+            multicast_socket(SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 5353))
             && socket
                 .join_multicast_v6(&Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 0xfb), 0)
                 .is_ok()
@@ -397,6 +409,14 @@ impl MdnsBrowser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn multicast_listeners_can_share_a_port() {
+        let first = multicast_socket(SocketAddr::new(MDNS_SOCKET.ip(), 0)).unwrap();
+        let address = first.local_addr().unwrap();
+        let second = multicast_socket(address).unwrap();
+        assert_eq!(second.local_addr().unwrap(), address);
+    }
 
     #[test]
     fn query_has_the_expected_service_question() {

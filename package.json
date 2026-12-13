@@ -10,7 +10,7 @@
     "schema-check": "node tools/validate-schemas.mjs",
     "build": "pnpm generate && pnpm -r --if-present build",
     "test": "pnpm schema-check && pnpm generate && pnpm -r --if-present test",
-    "check": "pnpm schema-check && pnpm generate && pnpm -r --if-present build && pnpm -r --if-present check",
+    "check": "pnpm schema-check && pnpm generate && pnpm -r --if-present build && pnpm -r --if-present check && node --test tests/popup-channel.mjs",
     "package": "pnpm build && node tools/package-extensions.mjs"
   },
   "devDependencies": {
